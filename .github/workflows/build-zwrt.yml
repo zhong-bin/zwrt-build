@@ -1,0 +1,74 @@
+name: Build ZWRT master (SG350H) with honk kmods + BTF
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-zwrt.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: zwrt-master-star_sg350h-honk
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential ccache ecj fastjar file g++ gawk \
+            gettext git libelf-dev libncurses5-dev libncursesw5-dev libssl-dev \
+            python3 python3-setuptools python3-dev rsync unzip wget zlib1g-dev \
+            zstd xz-utils
+
+      - name: Clone ZWRT master
+        run: |
+          git clone --depth 1 -b master https://github.com/fxfall/ZWRT.git zwrt
+
+      - name: Configure target, kmods and kernel BTF
+        run: |
+          cd zwrt
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y
+          CONFIG_PACKAGE_kmod-veth=y
+          CONFIG_PACKAGE_kmod-sched-core=y
+          CONFIG_PACKAGE_kmod-sched-bpf=y
+          CONFIG_PACKAGE_kmod-nfnetlink-queue=y
+          CONFIG_PACKAGE_kmod-nft-queue=y
+          CONFIG_PACKAGE_iptables-nft=y
+          CONFIG_PACKAGE_ip6tables-nft=y
+          EOF
+          make defconfig
+          # honk needs raw BTF at runtime; enable it in the subtarget kernel config
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3 || \
+            echo 'CONFIG_DEBUG_INFO_BTF=y' >> target/linux/zte/zx279133/config-7.3
+          echo '=== VERIFY (must all be =y) ==='
+          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=' .config
+          for p in kmod-veth kmod-sched-core kmod-sched-bpf kmod-nfnetlink-queue kmod-nft-queue iptables-nft ip6tables-nft; do
+            grep -E "^CONFIG_PACKAGE_${p}=y" .config || { echo "MISSING: $p"; exit 1; }
+          done
+          grep -E '^CONFIG_DEBUG_INFO_BTF=y' target/linux/zte/zx279133/config-7.3
+
+      - name: Download sources and build
+        run: |
+          cd zwrt
+          make download -j$(nproc)
+          make -j$(nproc) 2>&1 | tee build.log
+          echo '=== ARTIFACTS ==='
+          ls -lh bin/targets/zte/zx279133/
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-sg350h-honk-btf
+          path: |
+            zwrt/bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
+            zwrt/bin/targets/zte/zx279133/*initramfs.itb
+            zwrt/build.log
+          if-no-files-found: error
