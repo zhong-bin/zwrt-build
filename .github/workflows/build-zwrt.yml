@@ -27,7 +27,8 @@ jobs:
           sudo apt-get install -y -qq build-essential ccache ecj fastjar file g++ gawk \
             gettext git libelf-dev libncurses5-dev libncursesw5-dev libssl-dev \
             python3 python3-setuptools python3-dev rsync unzip wget zlib1g-dev \
-            zstd xz-utils
+            zstd xz-utils dwarves
+          pahole --version
 
       - name: Clone ZWRT master and install feeds
         run: |
@@ -52,9 +53,13 @@ jobs:
           CONFIG_PACKAGE_ip6tables-nft=y
           EOF
           make defconfig
-          # honk needs raw BTF at runtime; enable it in the subtarget kernel config
+          # honk needs raw BTF at runtime. Replace the 'not set' line (not append)
+          # so Kconfig does not keep the earlier disabled definition.
+          sed -i 's/^# CONFIG_DEBUG_INFO_BTF is not set$/CONFIG_DEBUG_INFO_BTF=y/' target/linux/zte/zx279133/config-7.3
           grep -q '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3 || \
             echo 'CONFIG_DEBUG_INFO_BTF=y' >> target/linux/zte/zx279133/config-7.3
+          echo "BTF lines: $(grep -c '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3)"
+          test "$(grep -c '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3)" = 1
           echo '=== VERIFY (must all be =y) ==='
           grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=' .config
           for p in kmod-veth kmod-sched-core kmod-sched-bpf kmod-nfnetlink-queue kmod-nft-queue iptables-nft ip6tables-nft; do
@@ -68,6 +73,9 @@ jobs:
           cd zwrt
           make download -j$(nproc)
           make -j$(nproc) V=sc 2>&1 | tee build.log
+          echo '=== VERIFY BTF IN BUILT KERNEL ==='
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y' build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3.8/.config
+          grep 'btf_vmlinux_bin_o=' build.log | tail -2 || true
           echo '=== ARTIFACTS ==='
           ls -lh bin/targets/zte/zx279133/
 
