@@ -53,13 +53,19 @@ jobs:
           CONFIG_PACKAGE_ip6tables-nft=y
           EOF
           make defconfig
-          # honk needs raw BTF at runtime. Replace the 'not set' line (not append)
-          # so Kconfig does not keep the earlier disabled definition.
-          sed -i 's/^# CONFIG_DEBUG_INFO_BTF is not set$/CONFIG_DEBUG_INFO_BTF=y/' target/linux/zte/zx279133/config-7.3
-          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3 || \
-            echo 'CONFIG_DEBUG_INFO_BTF=y' >> target/linux/zte/zx279133/config-7.3
-          echo "BTF lines: $(grep -c '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3)"
-          test "$(grep -c '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3)" = 1
+          # honk needs raw BTF. kconfig.pl merges generic config BEFORE subtarget
+          # and the generic 'not set' wins, so fix BOTH config files.
+          sed -i 's/^# CONFIG_DEBUG_INFO is not set$/CONFIG_DEBUG_INFO=y/' \
+            target/linux/generic/config-7.3 target/linux/zte/zx279133/config-7.3
+          sed -i 's/^# CONFIG_DEBUG_INFO_BTF is not set$/CONFIG_DEBUG_INFO_BTF=y/' \
+            target/linux/generic/config-7.3 target/linux/zte/zx279133/config-7.3
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/generic/config-7.3
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' target/linux/zte/zx279133/config-7.3
+          echo '=== EARLY MERGE CHECK (fail fast before the long build) ==='
+          scripts/kconfig.pl + target/linux/generic/config-7.3 \
+            target/linux/zte/zx279133/config-7.3 | grep -E '^CONFIG_DEBUG_INFO(_BTF)?=y'
+          scripts/kconfig.pl + target/linux/generic/config-7.3 \
+            target/linux/zte/zx279133/config-7.3 | grep -q '^CONFIG_DEBUG_INFO_BTF=y'
           echo '=== VERIFY (must all be =y) ==='
           grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=' .config
           for p in kmod-veth kmod-sched-core kmod-sched-bpf kmod-nfnetlink-queue kmod-nft-queue iptables-nft ip6tables-nft; do
