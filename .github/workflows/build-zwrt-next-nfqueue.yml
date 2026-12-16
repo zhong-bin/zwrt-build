@@ -1,0 +1,126 @@
+name: Build ZWRT next (SG350H) all plugins + NFQUEUE kmods + BTF
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: zwrt-next-plugins-nfqueue
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential ccache ecj fastjar file g++ gawk \
+            gettext git libelf-dev libncurses5-dev libncursesw5-dev libssl-dev \
+            python3 python3-setuptools python3-dev rsync unzip wget zlib1g-dev \
+            zstd xz-utils dwarves
+          pahole --version
+
+      - name: Clone ZWRT next and install feeds
+        run: |
+          git clone --depth 1 -b next https://github.com/fxfall/ZWRT.git zwrt
+          cd zwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure target, plugins, NFQUEUE kmods and kernel BTF
+        working-directory: zwrt
+        run: |
+          # All plugins (same as successful run 49697799831) PLUS the two NFQUEUE
+          # kmods honk needs. BTF via buildroot KERNEL_* symbols (NARIO520 ref).
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y
+          CONFIG_DEVEL=y
+          CONFIG_BPF_TOOLCHAIN_HOST=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_PACKAGE_kmod-nfnetlink-queue=y
+          CONFIG_PACKAGE_kmod-nft-queue=y
+          CONFIG_PACKAGE_luci-app-prism=y
+          CONFIG_PACKAGE_luci-app-flowproxy=y
+          CONFIG_PACKAGE_dae=y
+          CONFIG_PACKAGE_mcfast=y
+          CONFIG_PACKAGE_luci-app-fwupdate=y
+          CONFIG_PACKAGE_fwupdate=y
+          CONFIG_PACKAGE_luci-app-lxc=y
+          CONFIG_PACKAGE_luci-theme-aerowrt=y
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_PACKAGE_xz-utils=y
+          EOF
+
+          WANT='CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h CONFIG_DEVEL CONFIG_BPF_TOOLCHAIN_HOST CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_BPF_EVENTS CONFIG_PACKAGE_kmod-nfnetlink-queue CONFIG_PACKAGE_kmod-nft-queue CONFIG_PACKAGE_luci-app-prism CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_dae CONFIG_PACKAGE_mcfast CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_fwupdate CONFIG_PACKAGE_luci-app-lxc CONFIG_PACKAGE_luci-theme-aerowrt'
+          check() {
+            FAIL=0
+            for sym in $WANT; do
+              if grep -qx "${sym}=y" .config; then echo "OK   $sym"; else echo "MISS $sym"; FAIL=1; fi
+            done
+            if grep -qx 'CONFIG_USE_LLVM_BUILD=y' .config; then echo 'BAD USE_LLVM_BUILD'; FAIL=1; fi
+            return $FAIL
+          }
+
+          make defconfig 2>&1 | tee defconfig.log
+          if ! check; then
+            echo '==> symbols dropped, re-assert and run defconfig again'
+            cat >> .config <<'EOF'
+          CONFIG_DEVEL=y
+          CONFIG_BPF_TOOLCHAIN_HOST=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_PACKAGE_kmod-nfnetlink-queue=y
+          CONFIG_PACKAGE_kmod-nft-queue=y
+          CONFIG_PACKAGE_dae=y
+          CONFIG_PACKAGE_luci-app-lxc=y
+          CONFIG_PACKAGE_luci-app-prism=y
+          CONFIG_PACKAGE_luci-app-flowproxy=y
+          CONFIG_PACKAGE_mcfast=y
+          CONFIG_PACKAGE_luci-app-fwupdate=y
+          CONFIG_PACKAGE_fwupdate=y
+          CONFIG_PACKAGE_luci-theme-aerowrt=y
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_PACKAGE_xz-utils=y
+          EOF
+            make defconfig 2>&1 | tee -a defconfig.log
+            check || { echo '::error::symbols still missing after 2nd defconfig'; exit 1; }
+          fi
+          echo '=== ALL SYMBOLS READY ==='
+
+      - name: Download sources and build
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make download -j$(nproc)
+          make -j$(nproc) V=sc 2>&1 | tee build.log
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y' build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3.9/.config
+          grep 'btf_vmlinux_bin_o=' build.log | tail -2 || true
+          echo '=== ARTIFACTS ==='
+          ls -lh bin/targets/zte/zx279133/
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-next-plugins-nfqueue-btf
+          path: |
+            zwrt/bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
+            zwrt/bin/targets/zte/zx279133/*initramfs.itb
+            zwrt/build.log
+          if-no-files-found: error
