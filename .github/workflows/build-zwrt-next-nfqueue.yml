@@ -1,4 +1,4 @@
-name: Build ZWRT next (SG350H) all plugins + NFQUEUE kmods + BTF
+name: Build ZWRT next (SG350H) all plugins + NFQUEUE kmods + BTF + zram
 
 on:
   workflow_dispatch:
@@ -65,9 +65,12 @@ jobs:
           CONFIG_PACKAGE_luci-theme-aerowrt=y
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_PACKAGE_xz-utils=y
+          CONFIG_KERNEL_SWAP=y
+          CONFIG_PACKAGE_kmod-zram=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
           EOF
 
-          WANT='CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h CONFIG_DEVEL CONFIG_BPF_TOOLCHAIN_HOST CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_BPF_EVENTS CONFIG_PACKAGE_kmod-nfnetlink-queue CONFIG_PACKAGE_kmod-nft-queue CONFIG_PACKAGE_luci-app-prism CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_dae CONFIG_PACKAGE_mcfast CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_fwupdate CONFIG_PACKAGE_luci-app-lxc CONFIG_PACKAGE_luci-theme-aerowrt'
+          WANT='CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h CONFIG_DEVEL CONFIG_BPF_TOOLCHAIN_HOST CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_BPF_EVENTS CONFIG_PACKAGE_kmod-nfnetlink-queue CONFIG_PACKAGE_kmod-nft-queue CONFIG_PACKAGE_luci-app-prism CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_dae CONFIG_PACKAGE_mcfast CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_fwupdate CONFIG_PACKAGE_luci-app-lxc CONFIG_PACKAGE_luci-theme-aerowrt CONFIG_KERNEL_SWAP CONFIG_PACKAGE_kmod-zram'
           check() {
             FAIL=0
             for sym in $WANT; do
@@ -98,6 +101,9 @@ jobs:
           CONFIG_PACKAGE_luci-theme-aerowrt=y
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_PACKAGE_xz-utils=y
+          CONFIG_KERNEL_SWAP=y
+          CONFIG_PACKAGE_kmod-zram=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
           EOF
             make defconfig 2>&1 | tee -a defconfig.log
             check || { echo '::error::symbols still missing after 2nd defconfig'; exit 1; }
@@ -110,8 +116,12 @@ jobs:
           set -o pipefail
           make download -j$(nproc)
           make -j$(nproc) V=sc 2>&1 | tee build.log
-          grep -q '^CONFIG_DEBUG_INFO_BTF=y' build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3.9/.config
+          KDIR=$(echo build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-*)
+          echo "kernel dir: $KDIR"
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y' "$KDIR/.config"
+          grep -E '^CONFIG_(SWAP|ZRAM|ZSMALLOC)=' "$KDIR/.config" || { echo '::error::zram/swap symbols missing in kernel config'; exit 1; }
           grep 'btf_vmlinux_bin_o=' build.log | tail -2 || true
+          echo '=== zram/swap OK ==='
           echo '=== ARTIFACTS ==='
           ls -lh bin/targets/zte/zx279133/
 
