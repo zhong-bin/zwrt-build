@@ -1,0 +1,158 @@
+name: Build ZWRT next (SG350H) clean base (no plugins) + BTF (auto)
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      upstream_hash: ${{ steps.upstream.outputs.hash }}
+      short: ${{ steps.upstream.outputs.short }}
+    steps:
+      - name: Get upstream next commit hash
+        id: upstream
+        run: |
+          HASH=$(git ls-remote https://github.com/fxfall/ZWRT.git refs/heads/next | awk '{print $1}')
+          [ -n "$HASH" ] || { echo '::error::failed to get upstream hash'; exit 1; }
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "short=${HASH:0:7}" >> "$GITHUB_OUTPUT"
+          echo "upstream next = $HASH"
+
+      - name: Check if release already exists for this hash
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT="${{ steps.upstream.outputs.short }}"
+          TAG="next-clean-base-$SHORT"
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/$TAG")
+          if [ "$CODE" = "200" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists, skip build."
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG not found (http=$CODE), will build."
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    name: zwrt-next-clean-base
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential ccache ecj fastjar file g++ gawk \
+            gettext git libelf-dev libncurses5-dev libncursesw5-dev libssl-dev \
+            python3 python3-setuptools python3-dev rsync unzip wget zlib1g-dev \
+            zstd xz-utils dwarves
+          pahole --version
+
+      - name: Clone ZWRT next and install feeds
+        run: |
+          git clone --depth 1 -b next https://github.com/fxfall/ZWRT.git zwrt
+          cd zwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/staging_dir
+            zwrt/build_dir
+            zwrt/.ccache
+            ~/.cache/ccache
+          key: zwrt-next-sg350h-clean-base-v1
+          restore-keys: |
+            zwrt-next-sg350h-clean-base-
+
+      - name: Configure target, NFQUEUE kmods and kernel BTF
+        working-directory: zwrt
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y
+          CONFIG_DEVEL=y
+          CONFIG_BPF_TOOLCHAIN_HOST=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_CCACHE=y
+          EOF
+
+          WANT='CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h CONFIG_DEVEL CONFIG_BPF_TOOLCHAIN_HOST CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_BPF_EVENTS CONFIG_CCACHE'
+          check() {
+            FAIL=0
+            for sym in $WANT; do
+              if grep -qx "${sym}=y" .config; then echo "OK   $sym"; else echo "MISS $sym"; FAIL=1; fi
+            done
+            if grep -qx 'CONFIG_USE_LLVM_BUILD=y' .config; then echo 'BAD USE_LLVM_BUILD'; FAIL=1; fi
+            return $FAIL
+          }
+          make defconfig 2>&1 | tee defconfig.log
+          if ! check; then
+            echo '==> symbols dropped, re-assert and run defconfig again'
+            cat >> .config <<'EOF'
+          CONFIG_DEVEL=y
+          CONFIG_BPF_TOOLCHAIN_HOST=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_CCACHE=y
+          EOF
+            make defconfig 2>&1 | tee -a defconfig.log
+            check || { echo '::error::symbols still missing after 2nd defconfig'; exit 1; }
+          fi
+          echo '=== ALL SYMBOLS READY ==='
+
+      - name: Download sources and build
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          export CCACHE_DIR=$PWD/.ccache
+          ccache -M 5G 2>/dev/null || true
+          make download -j$(nproc)
+          make -j$(nproc) V=sc 2>&1 | tee build.log
+          KDIR=build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3.9
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y' "$KDIR/.config" || { echo '::error::BTF missing in kernel config'; exit 1; }
+          ls -lh bin/targets/zte/zx279133/
+
+      - name: Upload firmware to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: next-clean-base-${{ needs.check.outputs.short }}
+          name: ZWRT next clean-base (upstream ${{ needs.check.outputs.short }})
+          body: |
+            Auto-built from ZWRT `next` branch, upstream commit ${{ needs.check.outputs.upstream_hash }}.
+            Variant: clean base system (zero extra plugins/kmods) + BTF. No luci apps, no proxy kmods.
+          files: |
+            zwrt/bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
+            zwrt/bin/targets/zte/zx279133/*initramfs.itb
+            zwrt/build.log
+          fail_on_unmatched_files: true
