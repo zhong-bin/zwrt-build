@@ -37,6 +37,18 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/staging_dir
+            zwrt/build_dir
+            zwrt/.ccache
+            ~/.cache/ccache
+          key: zwrt-next-sg350h-build-v1
+          restore-keys: |
+            zwrt-next-sg350h-build-
+
       - name: Configure target, plugins, NFQUEUE kmods and kernel BTF
         working-directory: zwrt
         run: |
@@ -65,12 +77,13 @@ jobs:
           CONFIG_PACKAGE_luci-theme-aerowrt=y
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_PACKAGE_xz-utils=y
+          CONFIG_CCACHE=y
           CONFIG_KERNEL_SWAP=y
           CONFIG_PACKAGE_kmod-zram=y
           CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
           EOF
 
-          WANT='CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h CONFIG_DEVEL CONFIG_BPF_TOOLCHAIN_HOST CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_BPF_EVENTS CONFIG_PACKAGE_kmod-nfnetlink-queue CONFIG_PACKAGE_kmod-nft-queue CONFIG_PACKAGE_luci-app-prism CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_dae CONFIG_PACKAGE_mcfast CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_fwupdate CONFIG_PACKAGE_luci-app-lxc CONFIG_PACKAGE_luci-theme-aerowrt CONFIG_KERNEL_SWAP CONFIG_PACKAGE_kmod-zram'
+          WANT='CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h CONFIG_DEVEL CONFIG_BPF_TOOLCHAIN_HOST CONFIG_KERNEL_DEBUG_INFO_BTF CONFIG_KERNEL_BPF_EVENTS CONFIG_PACKAGE_kmod-nfnetlink-queue CONFIG_PACKAGE_kmod-nft-queue CONFIG_PACKAGE_luci-app-prism CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_dae CONFIG_PACKAGE_mcfast CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_fwupdate CONFIG_PACKAGE_luci-app-lxc CONFIG_PACKAGE_luci-theme-aerowrt CONFIG_KERNEL_SWAP CONFIG_PACKAGE_kmod-zram CONFIG_CCACHE'
           check() {
             FAIL=0
             for sym in $WANT; do
@@ -101,6 +114,7 @@ jobs:
           CONFIG_PACKAGE_luci-theme-aerowrt=y
           CONFIG_KERNEL_XDP_SOCKETS=y
           CONFIG_PACKAGE_xz-utils=y
+          CONFIG_CCACHE=y
           CONFIG_KERNEL_SWAP=y
           CONFIG_PACKAGE_kmod-zram=y
           CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
@@ -114,6 +128,8 @@ jobs:
         working-directory: zwrt
         run: |
           set -o pipefail
+          export CCACHE_DIR=$PWD/.ccache
+          ccache -M 5G 2>/dev/null || true
           make download -j$(nproc)
           make -j$(nproc) V=sc 2>&1 | tee build.log
           KDIR=build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3.9
