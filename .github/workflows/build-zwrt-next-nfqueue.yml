@@ -116,7 +116,7 @@ jobs:
           set -o pipefail
           make download -j$(nproc)
           make -j$(nproc) V=sc 2>&1 | tee build.log
-          KDIR=$(echo build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3*)
+          KDIR=build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133/linux-7.3.9
           echo "kernel dir: $KDIR"
           grep -q '^CONFIG_DEBUG_INFO_BTF=y' "$KDIR/.config"
           grep -E '^CONFIG_(SWAP|ZRAM|ZSMALLOC)=' "$KDIR/.config" || { echo '::error::zram/swap symbols missing in kernel config'; exit 1; }
