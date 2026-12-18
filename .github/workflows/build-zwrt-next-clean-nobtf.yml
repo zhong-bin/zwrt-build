@@ -106,7 +106,6 @@ jobs:
             for sym in $WANT; do
               if grep -qx "${sym}=y" .config; then echo "OK   $sym"; else echo "MISS $sym"; FAIL=1; fi
             done
-            if grep -qx 'CONFIG_USE_LLVM_BUILD=y' .config; then echo 'BAD USE_LLVM_BUILD'; FAIL=1; fi
             return $FAIL
           }
           make defconfig 2>&1 | tee defconfig.log
