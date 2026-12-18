@@ -83,9 +83,9 @@ jobs:
             zwrt/build_dir
             zwrt/.ccache
             ~/.cache/ccache
-          key: zwrt-next-sg350h-full-nobtf-v1
+          key: zwrt-next-sg350h-shared-v1
           restore-keys: |
-            zwrt-next-sg350h-full-nobtf-
+            zwrt-next-sg350h-shared-
 
       - name: Configure target and plugins
         working-directory: zwrt
